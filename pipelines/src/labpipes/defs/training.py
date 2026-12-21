@@ -3,11 +3,13 @@
 import math
 import os
 import re
+from collections.abc import Callable
 from pathlib import Path
 from uuid import uuid4
 
 import dagster as dg
 import mlflow
+import pandas as pd
 
 import tripmodel
 from tripmodel.model import LABEL, REQUIRED
@@ -88,13 +90,20 @@ def training_set(config: TrainingWindow, redshift: RedshiftData, artifacts: Arti
 
 @dg.asset(group_name="model", kinds={"mlflow"}, io_manager_def=dg.mem_io_manager)
 def trained_model(training_set: dict, artifacts: ArtifactBucket, tracking: MlflowTracking) -> dict:
+    prefix = training_set["prefix"]
+    return register_candidate(
+        training_set, artifacts.read_parquet(f"{prefix}/train"),
+        artifacts.read_parquet(f"{prefix}/distances"), tracking,
+    )
+
+
+def register_candidate(
+    training_set: dict, train: pd.DataFrame, distances: pd.DataFrame, tracking: MlflowTracking,
+) -> dict:
     sha = os.environ.get("GIT_SHA", "")
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise dg.Failure("GIT_SHA must identify the exact training commit.")
-    prefix = training_set["prefix"]
-    model = tripmodel.LightGBMModel().fit(
-        artifacts.read_parquet(f"{prefix}/train"), artifacts.read_parquet(f"{prefix}/distances")
-    )
+    model = tripmodel.LightGBMModel().fit(train, distances)
     tracking.client()
     with mlflow.start_run() as run:
         logged = mlflow.pyfunc.log_model(
@@ -123,20 +132,27 @@ def eval_report(
     training_set: dict, trained_model: dict, artifacts: ArtifactBucket, tracking: MlflowTracking,
     redshift: RedshiftData,
 ) -> dg.Output[dict]:
+    prefix = training_set["prefix"]
+    boroughs = {int(row["location_id"]): row["borough"] for row in redshift.query(
+        "select location_id, borough from ingest.taxi_zones"
+    )}
+    return evaluate_candidate(
+        trained_model, tracking, artifacts.read_parquet(f"{prefix}/holdout"), boroughs,
+        lambda: (artifacts.read_parquet(f"{prefix}/train"), artifacts.read_parquet(f"{prefix}/distances")),
+    )
+
+
+def evaluate_candidate(
+    trained_model: dict, tracking: MlflowTracking, holdout: pd.DataFrame,
+    boroughs: dict[int, str], baseline_data: Callable[[], tuple[pd.DataFrame, pd.DataFrame]],
+) -> dg.Output[dict]:
     client = tracking.client()
     contract = mlflow_contract()
     name = contract["registered_model"]
     version = trained_model["version"]
     compared_version = champion_version(client, name)
-    prefix = training_set["prefix"]
-    holdout = artifacts.read_parquet(f"{prefix}/holdout")
-    boroughs = {int(row["location_id"]): row["borough"] for row in redshift.query(
-        "select location_id, borough from ingest.taxi_zones"
-    )}
     if compared_version is None:
-        baseline = tripmodel.BaselineModel().fit(
-            artifacts.read_parquet(f"{prefix}/train"), artifacts.read_parquet(f"{prefix}/distances")
-        )
+        baseline = tripmodel.BaselineModel().fit(*baseline_data())
 
         def reference_predict(frame):
             return baseline.predict(None, frame)

@@ -19,6 +19,14 @@ on:
       - "deploy/compose.platform.yaml"
       - ".github/workflows/platform.yaml"
   workflow_dispatch:
+    inputs:
+      build_only:
+        description: Publish the ARM64 pipelines image without deploying it
+        type: boolean
+        default: false
+      source_sha:
+        description: Exact reviewed commit SHA for a build-only run
+        type: string
 
 permissions:
   contents: read
@@ -29,7 +37,10 @@ concurrency:
 
 jobs:
   test:
-    if: vars.LAB_PLATFORM == 'on'
+    if: >-
+      (vars.ENABLE_AWS == 'true' && vars.LAB_PLATFORM == 'on') ||
+      (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/codex/release-') &&
+       inputs.build_only && github.sha == inputs.source_sha)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7.0.1
@@ -58,6 +69,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/build-push-action@v7.4.0
+        id: publish
         with:
           context: .
           file: pipelines/Dockerfile
@@ -77,9 +89,20 @@ jobs:
             -e LAB_DATA_BUCKET=x -e LAB_ARTIFACT_BUCKET=x -e MLFLOW_TRACKING_URI=http://x -e LLM_HOST=x \
             "${{ steps.img.outputs.prefix }}/pipelines:${{ steps.img.outputs.tag }}" \
             -c "import labpipes.definitions as d; print(len(d.defs.resolve_asset_graph().get_all_asset_keys()), 'assets')"
+      - name: Verify the Parquet job and record the image digest
+        if: github.event_name == 'workflow_dispatch' && inputs.build_only
+        env:
+          IMAGE: ${{ steps.img.outputs.prefix }}/pipelines@${{ steps.publish.outputs.digest }}
+        run: |
+          docker run --rm --entrypoint python -e MLFLOW_TRACKING_URI=http://unused "$IMAGE" \
+            -c 'from labpipes.parquet_training import defs; assert defs.resolve_job_def("train_model")'
+          printf '\nARM64 pipelines image %s\n' "$IMAGE" >> "$GITHUB_STEP_SUMMARY"
 
   deploy:
     needs: image
+    if: >-
+      github.ref == 'refs/heads/main' && vars.ENABLE_AWS == 'true' && vars.LAB_PLATFORM == 'on' &&
+      (github.event_name != 'workflow_dispatch' || !inputs.build_only)
     runs-on: [self-hosted, lab-platform]
     permissions:
       contents: read
