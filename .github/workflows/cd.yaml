@@ -37,6 +37,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      statuses: read
       id-token: write
     timeout-minutes: 25
     env:
@@ -82,20 +83,25 @@ jobs:
           role-duration-seconds: 1800
           role-session-name: tripeta-${{ github.run_id }}
       - name: Run only the pinned release document
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           export AWS_MAX_ATTEMPTS=1
           doc="TripETADeploy-$SHA-${APP_DIGEST#sha256:}"
+          marker="tripeta-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           id=$(aws ssm send-command --document-name "$doc" --document-version 1 \
-            --instance-ids "$TARGET" --timeout-seconds 60 --query Command.CommandId --output text)
-          [[ "$id" =~ ^[0-9a-f-]{36}$ ]] || exit 1
-          for _ in {1..120}; do
-            sleep 5
-            if ! state=$(aws ssm get-command-invocation --command-id "$id" --instance-id "$TARGET" \
-              --query Status --output text 2>/dev/null); then continue; fi
+            --comment "$marker" --instance-ids "$TARGET" --timeout-seconds 60 --query Command.CommandId --output text)
+          [[ "$id" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || exit 1
+          context="$marker-$(printf %s "$id" | sha256sum | cut -d' ' -f1)"
+          echo "Waiting for owner attestation: $context"
+          for _ in {1..60}; do
+            sleep 15
+            state=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/statuses?per_page=100" |
+              jq -er --arg ctx "$context" '[.[] | select(.context==$ctx and .creator.id==205837121)][0].state // "pending"')
             case "$state" in
-              Success) exit 0 ;;
-              Pending|InProgress|Delayed) continue ;;
+              success) exit 0 ;;
+              pending) continue ;;
               *) echo "Deployment failed. Check host recovery before retry."; exit 1 ;;
             esac
           done
