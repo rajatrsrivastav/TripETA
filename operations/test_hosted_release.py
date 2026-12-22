@@ -101,7 +101,12 @@ class ReleaseSafety(unittest.TestCase):
         self.assertIn("github.repository_id == '1466202761'", job["if"])
         self.assertEqual(
             job["permissions"],
-            {"id-token": "write", "contents": "read", "actions": "read"},
+            {
+                "id-token": "write",
+                "contents": "read",
+                "actions": "read",
+                "statuses": "read",
+            },
         )
         self.assertEqual(
             [s["uses"].split("@")[0] for s in job["steps"] if "uses" in s],
@@ -111,7 +116,7 @@ class ReleaseSafety(unittest.TestCase):
         self.assertEqual(launch.count("aws ssm send-command"), 1)
         self.assertNotIn("--parameters", launch)
         self.assertIn("--document-version 1", launch)
-        self.assertIn("Success) exit 0", launch)
+        self.assertIn("success) exit 0", launch)
         sha = "a" * 40
         digest = "sha256:" + "b" * 64
         result = document(sha, digest)
@@ -124,29 +129,38 @@ class ReleaseSafety(unittest.TestCase):
             document(sha, "latest")
 
     def test_dispatch_command_outcomes(self) -> None:
+        import hashlib
+        import json
+        import shutil
         import tempfile
 
         script = yaml.safe_load((WORKFLOWS / "cd.yaml").read_text())["jobs"]["deploy"][
             "steps"
         ][-1]["run"]
+        self.assertNotIn("get-command-invocation", script)
+        cid = "01234567-0123-0123-0123-012345678901"
+        ctx = "tripeta-12-1-" + hashlib.sha256(cid.encode()).hexdigest()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            aws = root / "aws"
-            aws.write_text("""#!/bin/bash
-if [[ $2 == send-command ]]; then
-  echo send >> calls
-  echo 01234567-0123-0123-0123-012345678901
-elif [[ $2 == get-command-invocation ]]; then
-  echo "$RESULT"
-else
-  exit 9
-fi
-""")
-            sleep = root / "sleep"
-            sleep.write_text("#!/bin/bash\nexit 0\n")
-            for tool in (aws, sleep):
+            for name in ("cut", "jq"):
+                (root / name).symlink_to(shutil.which(name) or "/missing")
+            for name, body in {
+                "aws": '[[ $2 == send-command && "$*" == *"--comment tripeta-12-1 "* ]] || exit 9\necho send >> calls\necho "$CID"',
+                "gh": '[[ $2 == repos/fixture/commits/*/statuses* ]] || exit 9\necho "$BODY"',
+                "sleep": "exit 0",
+                "sha256sum": '[[ $(/bin/cat) == "$CID" ]] || exit 1\necho "$HASH  -"',
+            }.items():
+                tool = root / name
+                tool.write_text("#!/bin/bash\n" + body + "\n")
                 tool.chmod(0o700)
-            for state in ("Success", "Failed", "TimedOut", "Cancelled"):
+            for state, creator, context, expected in [
+                ("success", 205837121, ctx, True),
+                ("failure", 205837121, ctx, False),
+                ("error", 205837121, ctx, False),
+                ("success", 1, ctx, False),
+                ("success", 205837121, ctx + "stale", False),
+                ("pending", 205837121, ctx, False),
+            ]:
                 (root / "calls").write_text("")
                 result = subprocess.run(
                     ["/bin/bash", "-c", script],
@@ -156,14 +170,106 @@ fi
                         "SHA": "a" * 40,
                         "APP_DIGEST": "sha256:" + "b" * 64,
                         "TARGET": "fixture",
-                        "RESULT": state,
+                        "CID": cid,
+                        "HASH": ctx[-64:],
+                        "GITHUB_RUN_ID": "12",
+                        "GITHUB_RUN_ATTEMPT": "1",
+                        "GITHUB_REPOSITORY": "fixture",
+                        "BODY": json.dumps(
+                            [
+                                {
+                                    "state": state,
+                                    "creator": {"id": creator},
+                                    "context": context,
+                                }
+                            ]
+                        ),
                     },
                     capture_output=True,
-                    timeout=5,
+                    timeout=12,
                     check=False,
                 )
-                self.assertEqual(result.returncode == 0, state == "Success")
+                self.assertEqual(result.returncode == 0, expected, result.stderr)
+                self.assertNotIn(cid.encode(), result.stdout)
                 self.assertEqual((root / "calls").read_text(), "send\n")
+
+    def test_command_metadata(self) -> None:
+        from release_status import verify
+
+        row = {
+            "CommandId": "id",
+            "DocumentName": "doc",
+            "DocumentVersion": "1",
+            "InstanceIds": ["host"],
+            "Comment": "marker",
+            "TargetCount": 1,
+            "Targets": [],
+            "Status": "Success",
+            "CompletedCount": 1,
+            "ErrorCount": 0,
+            "DeliveryTimedOutCount": 0,
+        }
+
+        def check(**changes: object) -> str:
+            return verify({**row, **changes}, "id", "doc", "host", "marker")
+
+        self.assertEqual(check(), "success")
+        for status in ("Failed", "TimedOut", "Cancelled"):
+            self.assertEqual(check(Status=status), "failure")
+        for key in row:
+            with self.assertRaises(ValueError):
+                check(**{key: "invalid"})
+
+    def test_operator_preview_and_publish(self) -> None:
+        import json
+        from unittest.mock import patch
+
+        import release_status as status
+
+        cid = "01234567-0123-0123-0123-012345678901"
+        sha = "a" * 40
+        digest = "b" * 64
+        target = "i-" + "c" * 17
+        account = "0" * 12
+        env = {
+            "MUMBAI_APPROVED_SHA": sha,
+            "MUMBAI_APP_DIGEST": "sha256:" + digest,
+            "TRIPETA_ACCOUNT": account,
+            "TRIPETA_APP_INSTANCE": target,
+        }
+        response = json.dumps(
+            [
+                {
+                    "CommandId": cid,
+                    "DocumentName": f"TripETADeploy-{sha}-{digest}",
+                    "DocumentVersion": "1",
+                    "InstanceIds": [target],
+                    "Comment": "tripeta-12-1",
+                    "TargetCount": 1,
+                    "Targets": [],
+                    "Status": "Success",
+                    "CompletedCount": 1,
+                    "ErrorCount": 0,
+                    "DeliveryTimedOutCount": 0,
+                }
+            ]
+        )
+        for publish in (False, True):
+            args = ["release_status", cid, "12", "1"] + (
+                ["--publish"] if publish else []
+            )
+            with (
+                patch.dict("os.environ", env, clear=True),
+                patch("sys.argv", args),
+                patch.object(
+                    status, "call", side_effect=[account, response, status.OWNER, ""]
+                ) as invoke,
+            ):
+                self.assertEqual(status.main(), 0)
+                self.assertEqual(invoke.call_count, 4 if publish else 2)
+                if publish:
+                    self.assertIn("POST", invoke.call_args.args)
+                    self.assertNotIn(cid, str(invoke.call_args.args))
 
     def test_no_deployment_on_pr_or_without_opt_in(self) -> None:
         workflow = yaml.safe_load((WORKFLOWS / "cd.yaml").read_text())
