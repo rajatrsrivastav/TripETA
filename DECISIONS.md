@@ -17,3 +17,39 @@ Keep ENABLE_AWS and TRIPETA_APP_DEPLOY unset until separately approved. Review o
 Dispatch once. On an unknown command result, inspect host state before any retry. Disabling future dispatches cannot cancel a command already running. The host owns traffic switching, champion verification and rollback. Validate that monitoring follows the live colour before enabling any switch. Keep deployment disabled if these prerequisites cannot be demonstrated.
 
 Prepared with Codex assistance.
+
+## Proposed isolation of AWS jobs
+
+The legacy platform workflow expects LAB_PLATFORM=on. App CD needs an explicit
+Parquet selection. Reusing that variable for both jobs changes platform
+behaviour when approving an app release. Keep LAB_PLATFORM unchanged and use
+TRIPETA_APP_PLATFORM=parquet alongside the existing app gates.
+
+Require protected main, the expected repository identity, ENABLE_AWS=true
+and a dedicated switch on every legacy job, including dependent builds.
+A shared switch alone would allow existing lab settings to activate unrelated
+jobs. The cost of isolation is one approval switch per workflow, including
+emergency rollback. Review this choice again if those jobs are retired or
+migrated to separate environments.
+
+These are repository variables evaluated before job execution. Leave all
+new switches unset. Each legacy workflow requires its own value of on.
+
+| Workflow | Additional switch |
+| --- | --- |
+| Canary | TRIPETA_CANARY |
+| Destroy | TRIPETA_DESTROY |
+| LLM | TRIPETA_LLM |
+| MCP | TRIPETA_MCP |
+| Observability | TRIPETA_OBSERVABILITY |
+| Platform | TRIPETA_PLATFORM |
+| Promote | TRIPETA_PROMOTE |
+| Rollback app | TRIPETA_ROLLBACK_APP |
+| Serving | TRIPETA_SERVING |
+| Status | TRIPETA_STATUS |
+
+A matching push can still create skipped runs. Existing event filters,
+review requirements and job dependencies remain in force. Enabling a switch
+does not authorize a release. Check old queued runs and older workflow refs
+before registering any runner. Reverting this proposal requires disabling
+AWS first and reviewing the legacy settings. Prepared with Codex assistance.

@@ -8,7 +8,11 @@ permissions:
 
 jobs:
   rollback:
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'rajatrsrivastav/TripETA' && github.repository_id == '1466202761' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      vars.ENABLE_AWS == 'true' && vars.TRIPETA_ROLLBACK_APP == 'on' &&
+      (github.ref == 'refs/heads/main')
     runs-on: [self-hosted, lab-app]
     timeout-minutes: 15
     steps:

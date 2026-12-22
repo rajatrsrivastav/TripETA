@@ -30,7 +30,11 @@ concurrency:
 
 jobs:
   check:
-    if: vars.LAB_OBSERVABILITY == 'on' && github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'rajatrsrivastav/TripETA' && github.repository_id == '1466202761' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      vars.ENABLE_AWS == 'true' && vars.TRIPETA_OBSERVABILITY == 'on' &&
+      (vars.LAB_OBSERVABILITY == 'on' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7.0.1
@@ -40,6 +44,10 @@ jobs:
         run: observability/push-rules.sh --check-only
 
   alloy:
+    if: >-
+      github.repository == 'rajatrsrivastav/TripETA' && github.repository_id == '1466202761' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      vars.ENABLE_AWS == 'true' && vars.TRIPETA_OBSERVABILITY == 'on'
     needs: check
     strategy:
       fail-fast: false
@@ -67,7 +75,11 @@ jobs:
             { docker logs --tail 30 lab-obs-alloy-1 2>&1 | grep -E 'level=(error|warn)' >&2; exit 1; }
 
   rules:
-    if: github.event_name == 'push' || inputs.load_rules
+    if: >-
+      github.repository == 'rajatrsrivastav/TripETA' && github.repository_id == '1466202761' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      vars.ENABLE_AWS == 'true' && vars.TRIPETA_OBSERVABILITY == 'on' &&
+      (github.event_name == 'push' || inputs.load_rules)
     needs: check
     runs-on: [self-hosted, lab-app]
     steps:

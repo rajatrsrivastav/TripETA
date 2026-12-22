@@ -29,7 +29,11 @@ concurrency:
 
 jobs:
   test:
-    if: vars.LAB_PLATFORM == 'on'
+    if: >-
+      github.repository == 'rajatrsrivastav/TripETA' && github.repository_id == '1466202761' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      vars.ENABLE_AWS == 'true' && vars.TRIPETA_PLATFORM == 'on' &&
+      (vars.LAB_PLATFORM == 'on')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7.0.1
@@ -37,6 +41,10 @@ jobs:
       - run: make test-pipelines
 
   image:
+    if: >-
+      github.repository == 'rajatrsrivastav/TripETA' && github.repository_id == '1466202761' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      vars.ENABLE_AWS == 'true' && vars.TRIPETA_PLATFORM == 'on'
     needs: test
     runs-on: ubuntu-24.04-arm
     permissions:
@@ -79,6 +87,10 @@ jobs:
             -c "import labpipes.definitions as d; print(len(d.defs.resolve_asset_graph().get_all_asset_keys()), 'assets')"
 
   deploy:
+    if: >-
+      github.repository == 'rajatrsrivastav/TripETA' && github.repository_id == '1466202761' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      vars.ENABLE_AWS == 'true' && vars.TRIPETA_PLATFORM == 'on'
     needs: image
     runs-on: [self-hosted, lab-platform]
     permissions:

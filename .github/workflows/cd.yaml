@@ -22,7 +22,7 @@ jobs:
       github.repository_id == '1466202761' &&
       vars.ENABLE_AWS == 'true' && vars.TRIPETA_APP_DEPLOY == 'on' &&
       github.ref == 'refs/heads/main' && github.ref_protected &&
-      vars.LAB_BLUE_GREEN == 'on' && vars.LAB_PLATFORM == 'parquet' &&
+      vars.LAB_BLUE_GREEN == 'on' && vars.TRIPETA_APP_PLATFORM == 'parquet' &&
       vars.MUMBAI_APPROVED_SHA == github.sha &&
       ((github.event_name == 'workflow_run' &&
         github.event.workflow_run.conclusion == 'success' &&

@@ -20,7 +20,11 @@ concurrency:
 
 jobs:
   status:
-    if: vars.LAB_PLATFORM == 'on'
+    if: >-
+      github.repository == 'rajatrsrivastav/TripETA' && github.repository_id == '1466202761' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      vars.ENABLE_AWS == 'true' && vars.TRIPETA_STATUS == 'on' &&
+      (vars.LAB_PLATFORM == 'on')
     runs-on: [self-hosted, lab-platform]
     timeout-minutes: 5
     steps:
@@ -46,7 +50,11 @@ jobs:
 
   # From S3: the app host's side (live colour, each colour's tag, the models serving has loaded).
   app-host:
-    if: vars.LAB_SERVING == 'on'
+    if: >-
+      github.repository == 'rajatrsrivastav/TripETA' && github.repository_id == '1466202761' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      vars.ENABLE_AWS == 'true' && vars.TRIPETA_STATUS == 'on' &&
+      (vars.LAB_SERVING == 'on')
     runs-on: [self-hosted, lab-app]
     timeout-minutes: 5
     steps:

@@ -23,7 +23,11 @@ concurrency:
 
 jobs:
   deploy:
-    if: vars.LAB_LLM == 'on'
+    if: >-
+      github.repository == 'rajatrsrivastav/TripETA' && github.repository_id == '1466202761' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      vars.ENABLE_AWS == 'true' && vars.TRIPETA_LLM == 'on' &&
+      (vars.LAB_LLM == 'on')
     runs-on: [self-hosted, lab-llm]
     timeout-minutes: 30
     steps:

@@ -24,7 +24,11 @@ concurrency:
 
 jobs:
   test:
-    if: vars.LAB_SERVING == 'on' && github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'rajatrsrivastav/TripETA' && github.repository_id == '1466202761' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      vars.ENABLE_AWS == 'true' && vars.TRIPETA_SERVING == 'on' &&
+      (vars.LAB_SERVING == 'on' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7.0.1
@@ -32,6 +36,10 @@ jobs:
       - run: make test-serving
 
   image:
+    if: >-
+      github.repository == 'rajatrsrivastav/TripETA' && github.repository_id == '1466202761' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      vars.ENABLE_AWS == 'true' && vars.TRIPETA_SERVING == 'on'
     needs: test
     runs-on: ubuntu-24.04-arm
     permissions:
@@ -69,7 +77,11 @@ jobs:
 
   deploy:
     needs: image
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'rajatrsrivastav/TripETA' && github.repository_id == '1466202761' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      vars.ENABLE_AWS == 'true' && vars.TRIPETA_SERVING == 'on' &&
+      (github.ref == 'refs/heads/main')
     runs-on: [self-hosted, lab-app]
     permissions:
       contents: read

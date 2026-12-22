@@ -24,7 +24,11 @@ concurrency:
 
 jobs:
   destroy:
-    if: inputs.confirm == github.event.repository.name
+    if: >-
+      github.repository == 'rajatrsrivastav/TripETA' && github.repository_id == '1466202761' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      vars.ENABLE_AWS == 'true' && vars.TRIPETA_DESTROY == 'on' &&
+      (inputs.confirm == github.event.repository.name)
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 45

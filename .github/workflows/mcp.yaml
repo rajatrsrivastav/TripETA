@@ -23,7 +23,11 @@ concurrency:
 
 jobs:
   test:
-    if: vars.LAB_MCP == 'on'
+    if: >-
+      github.repository == 'rajatrsrivastav/TripETA' && github.repository_id == '1466202761' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      vars.ENABLE_AWS == 'true' && vars.TRIPETA_MCP == 'on' &&
+      (vars.LAB_MCP == 'on')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7.0.1
@@ -31,6 +35,10 @@ jobs:
       - run: make test-mcp
 
   image:
+    if: >-
+      github.repository == 'rajatrsrivastav/TripETA' && github.repository_id == '1466202761' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      vars.ENABLE_AWS == 'true' && vars.TRIPETA_MCP == 'on'
     needs: test
     runs-on: ubuntu-24.04-arm
     permissions:
@@ -63,6 +71,10 @@ jobs:
           cache-to: type=gha,scope=mcp,mode=max
 
   deploy:
+    if: >-
+      github.repository == 'rajatrsrivastav/TripETA' && github.repository_id == '1466202761' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      vars.ENABLE_AWS == 'true' && vars.TRIPETA_MCP == 'on'
     needs: image
     runs-on: [self-hosted, lab-app]
     permissions:
