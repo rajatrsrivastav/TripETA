@@ -11,6 +11,7 @@ permissions:
 
 jobs:
   check:
+    name: TripETA CI validation
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7.0.1
