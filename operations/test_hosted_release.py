@@ -289,6 +289,56 @@ class ReleaseSafety(unittest.TestCase):
         ):
             self.assertIn(guard, job["if"])
 
+    def test_app_platform_is_independent(self) -> None:
+        workflow = yaml.safe_load((WORKFLOWS / "cd.yaml").read_text())
+        guard = workflow["jobs"]["deploy"]["if"]
+        self.assertNotIn("vars.LAB_PLATFORM", guard)
+        self.assertIn(
+            "vars.LAB_BLUE_GREEN == 'on' && vars.TRIPETA_APP_PLATFORM == 'parquet' && "
+            "vars.MUMBAI_APPROVED_SHA == github.sha && (",
+            guard,
+        )
+
+    def test_legacy_jobs_require_independent_opt_ins(self) -> None:
+        # Exact comparisons keep disjunctions (especially rule publishing)
+        # inside the old predicate, never outside the opt-in checks.
+        main = "github.ref == 'refs/heads/main'"
+        promote = main + " && github.run_attempt == '1'"
+        platform = "vars.LAB_PLATFORM == 'on'"
+        serving = "vars.LAB_SERVING == 'on'"
+        expected = {
+            "canary": {"canary": ""},
+            "destroy": {"destroy": "inputs.confirm == github.event.repository.name"},
+            "llm": {"deploy": "vars.LAB_LLM == 'on'"},
+            "mcp": {"test": "vars.LAB_MCP == 'on'", "image": "", "deploy": ""},
+            "observability": {
+                "check": "vars.LAB_OBSERVABILITY == 'on' && " + main,
+                "alloy": "",
+                "rules": "github.event_name == 'push' || inputs.load_rules",
+            },
+            "platform": {"test": platform, "image": "", "deploy": ""},
+            "promote": {"protection": promote, "promote": promote},
+            "rollback-app": {"rollback": main},
+            "serving": {"test": serving + " && " + main, "image": "", "deploy": main},
+            "status": {"status": platform, "app-host": serving},
+        }
+        files = {p.stem: p for p in WORKFLOWS.glob("*.y*ml")}
+        self.assertEqual(set(files), set(expected) | {"ci", "cd"})
+        for name, jobs in expected.items():
+            workflow = yaml.safe_load(files[name].read_text())
+            self.assertEqual(set(workflow["jobs"]), set(jobs))
+            switch = name.upper().replace("-", "_")
+            required = (
+                "github.repository == 'rajatrsrivastav/TripETA' && "
+                "github.repository_id == '1466202761' && "
+                f"{main} && github.ref_protected && "
+                f"vars.ENABLE_AWS == 'true' && vars.TRIPETA_{switch} == 'on'"
+            )
+            for job, original in jobs.items():
+                with self.subTest(workflow=name, job=job):
+                    suffix = f" && ({original})" if original else ""
+                    self.assertEqual(workflow["jobs"][job]["if"], required + suffix)
+
     def test_release_inputs(self) -> None:
         job = yaml.safe_load((WORKFLOWS / "cd.yaml").read_text())["jobs"]["deploy"]
         [script] = [

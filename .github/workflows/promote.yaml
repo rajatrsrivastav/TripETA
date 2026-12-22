@@ -14,7 +14,11 @@ permissions:
 
 jobs:
   protection:
-    if: github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    if: >-
+      github.repository == 'rajatrsrivastav/TripETA' && github.repository_id == '1466202761' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      vars.ENABLE_AWS == 'true' && vars.TRIPETA_PROMOTE == 'on' &&
+      (github.ref == 'refs/heads/main' && github.run_attempt == '1')
     runs-on: ubuntu-24.04
     env:
       GH_TOKEN: ${{ github.token }}
@@ -30,7 +34,11 @@ jobs:
 
   promote:
     needs: protection
-    if: github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    if: >-
+      github.repository == 'rajatrsrivastav/TripETA' && github.repository_id == '1466202761' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      vars.ENABLE_AWS == 'true' && vars.TRIPETA_PROMOTE == 'on' &&
+      (github.ref == 'refs/heads/main' && github.run_attempt == '1')
     environment: production
     runs-on: [self-hosted, lab-app]
     timeout-minutes: 20
