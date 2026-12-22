@@ -1,6 +1,3 @@
-# After CI succeeds on main, smoke-test the idle app colour and switch traffic.
-# Runs on the self-hosted runner (label lab-app) with the host's instance profile (decision 001).
-# Triggered by workflow_run, never by pull_request (AGENTS.md rule 4).
 name: cd
 
 on:
@@ -12,7 +9,6 @@ on:
 
 permissions:
   contents: read
-  packages: read
   actions: read
 
 concurrency:
@@ -22,40 +18,86 @@ concurrency:
 jobs:
   deploy:
     if: >-
-      vars.LAB_BLUE_GREEN == 'on' &&
+      github.repository == 'rajatrsrivastav/TripETA' &&
+      github.repository_id == '1466202761' &&
+      vars.ENABLE_AWS == 'true' && vars.TRIPETA_APP_DEPLOY == 'on' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      vars.LAB_BLUE_GREEN == 'on' && vars.LAB_PLATFORM == 'parquet' &&
+      vars.MUMBAI_APPROVED_SHA == github.sha &&
       ((github.event_name == 'workflow_run' &&
         github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.path == '.github/workflows/ci.yaml' &&
         github.event.workflow_run.head_branch == 'main' &&
         github.event.workflow_run.head_sha == github.sha &&
         github.event.workflow_run.head_repository.full_name == github.repository) ||
        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
-    runs-on: [self-hosted, lab-app]
+    environment: production
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
     timeout-minutes: 25
     env:
+      ACCOUNT: ${{ vars.TRIPETA_ACCOUNT }}
+      TARGET: ${{ vars.TRIPETA_APP_INSTANCE }}
+      APPROVED_SHA: ${{ vars.MUMBAI_APPROVED_SHA }}
+      APP_DIGEST: ${{ vars.MUMBAI_APP_DIGEST }}
       SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
     steps:
-      - name: Verify push CI before manual cutover
-        if: github.event_name == 'workflow_dispatch'
+      - name: Verify successful main push CI for the exact revision
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
             curl -fsS --max-time 20 --config - \
               "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs?head_sha=$SHA&event=push&branch=main&status=success" |
             jq -e --arg sha "$SHA" --arg repo "$GITHUB_REPOSITORY" 'any(.workflow_runs[];
               .head_sha==$sha and .event=="push" and .head_branch=="main"
               and .head_repository.full_name==$repo and .conclusion=="success")'
-      - uses: actions/checkout@v7.0.1
-        with:
-          ref: ${{ env.SHA }}
-          persist-credentials: false
-      - uses: docker/login-action@v4.6.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Deploy and verify the idle colour
+      - name: Reject a stale release after production review
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          export IMAGE_PREFIX="ghcr.io/${GITHUB_REPOSITORY,,}"
-          deploy/app-colours.sh deploy "$SHA"
+          set -euo pipefail
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+            curl -fsS --max-time 20 --config - \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/branches/main" |
+            jq -e --arg sha "$SHA" '.name=="main" and .protected==true and .commit.sha==$sha'
+      - name: Check release inputs
+        run: |
+          set -euo pipefail
+          [[ "$SHA" == "$APPROVED_SHA" && "$SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          [[ "$APP_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+          [[ "$TARGET" =~ ^i-[0-9a-f]{17}$ ]] || exit 1
+          [[ "$ACCOUNT" =~ ^[0-9]{12}$ ]] || exit 1
+      - name: Request short-lived production access
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          aws-region: ap-south-1
+          role-to-assume: arn:aws:iam::${{ env.ACCOUNT }}:role/TripETADeploy
+          allowed-account-ids: ${{ env.ACCOUNT }}
+          role-duration-seconds: 1800
+          role-session-name: tripeta-${{ github.run_id }}
+      - name: Run only the pinned release document
+        run: |
+          set -euo pipefail
+          export AWS_MAX_ATTEMPTS=1
+          doc="TripETADeploy-$SHA-${APP_DIGEST#sha256:}"
+          id=$(aws ssm send-command --document-name "$doc" --document-version 1 \
+            --instance-ids "$TARGET" --timeout-seconds 60 --query Command.CommandId --output text)
+          [[ "$id" =~ ^[0-9a-f-]{36}$ ]] || exit 1
+          for _ in {1..120}; do
+            sleep 5
+            if ! state=$(aws ssm get-command-invocation --command-id "$id" --instance-id "$TARGET" \
+              --query Status --output text 2>/dev/null); then continue; fi
+            case "$state" in
+              Success) exit 0 ;;
+              Pending|InProgress|Delayed) continue ;;
+              *) echo "Deployment failed. Check host recovery before retry."; exit 1 ;;
+            esac
+          done
+          echo "Unknown command state. Reconcile before retry."
+          exit 1
