@@ -21,6 +21,8 @@ jobs:
           terraform_version: 1.16.3
           terraform_wrapper: false
       - run: make check
+      - name: Test the deployment gates offline
+        run: pipelines/.venv/bin/python -B -m unittest discover -s operations -p 'test_hosted_release.py'
 
   image:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -31,6 +33,7 @@ jobs:
       packages: write
     outputs:
       tag: ${{ steps.img.outputs.tag }}
+      digest: ${{ steps.build.outputs.digest }}
     steps:
       - uses: actions/checkout@v7.0.1
       - name: Image name and tag
@@ -45,6 +48,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/build-push-action@v7.4.0
+        id: build
         with:
           context: app
           file: app/Dockerfile
@@ -52,10 +56,22 @@ jobs:
           push: true
           tags: ${{ steps.img.outputs.prefix }}/app:${{ steps.img.outputs.tag }}
           build-args: GIT_SHA=${{ github.sha }}
-          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           cache-from: type=gha,scope=app
           cache-to: type=gha,scope=app,mode=max
-      - name: The app loads inside the image
+      - name: Verify published ARM64 image and import the application
+        env:
+          IMAGE: ${{ steps.img.outputs.prefix }}/app@${{ steps.build.outputs.digest }}
         run: |
-          docker run --rm --entrypoint python "${{ steps.img.outputs.prefix }}/app:${{ steps.img.outputs.tag }}" \
+          set -euo pipefail
+          [[ "$IMAGE" =~ @sha256:[0-9a-f]{64}$ ]]
+          docker pull --platform linux/arm64 "$IMAGE"
+          docker image inspect "$IMAGE" | jq -e --arg sha "$GITHUB_SHA" '
+            length == 1 and (.[0] |
+              .Os == "linux" and .Architecture == "arm64" and
+              .Config.Labels["org.opencontainers.image.revision"] == $sha and
+              (.Config.Env | index("GIT_SHA=" + $sha) != null))' >/dev/null
+          docker run --rm --pull never --network none --entrypoint python "$IMAGE" \
             -c "from rideapp.main import app; print(len(app.routes), 'routes')"
