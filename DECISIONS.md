@@ -53,3 +53,13 @@ review requirements and job dependencies remain in force. Enabling a switch
 does not authorize a release. Check old queued runs and older workflow refs
 before registering any runner. Reverting this proposal requires disabling
 AWS first and reviewing the legacy settings. Prepared with Codex assistance.
+
+## Proposed automatic verification after production approval
+
+An unattended callback avoids dependence on a workstation or owner status.
+A version-pinned Lambda reads Mumbai command metadata and fresh metrics.
+Direct polling from GitHub would expand the deploy role's read scope. The
+function instead has a separate read-only role, a dedicated read credential
+and possible invocation costs. Revisit if native per-command reads become
+available. Reuse pinned boto3 from pipelines. No AWS provisioning authorized.
+See operations/release-status.md for permissions and rollback.
