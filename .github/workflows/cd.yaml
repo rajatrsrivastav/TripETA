@@ -19,7 +19,7 @@ jobs:
   deploy:
     if: >-
       github.repository == 'rajatrsrivastav/TripETA' &&
-      github.repository_id == '1466202761' &&
+      github.repository_id == '1466202761' && github.run_attempt == '1' &&
       vars.ENABLE_AWS == 'true' && vars.TRIPETA_APP_DEPLOY == 'on' &&
       github.ref == 'refs/heads/main' && github.ref_protected &&
       vars.LAB_BLUE_GREEN == 'on' && vars.TRIPETA_APP_PLATFORM == 'parquet' &&
@@ -37,7 +37,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-      statuses: read
       id-token: write
     timeout-minutes: 25
     env:
@@ -84,26 +83,42 @@ jobs:
           role-session-name: tripeta-${{ github.run_id }}
       - name: Run only the pinned release document
         env:
-          GH_TOKEN: ${{ github.token }}
+          VERIFIER_VERSION: ${{ vars.TRIPETA_VERIFIER_VERSION }}
         run: |
           set -euo pipefail
           export AWS_MAX_ATTEMPTS=1
           doc="TripETADeploy-$SHA-${APP_DIGEST#sha256:}"
           marker="tripeta-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          [[ "$VERIFIER_VERSION" =~ ^[1-9][0-9]*$ ]] || exit 1
+          result=$(mktemp)
+          trap 'rm -f "$result"' EXIT
+          after=0
+          verify() {
+            local payload
+            payload=$(jq -cn --arg id "$1" --arg marker "$marker" --arg target "$TARGET" \
+              --arg document "$doc" --argjson after "$after" '{id:$id,marker:$marker,target:$target,document:$document,after:$after}') || return 1
+            : >"$result"
+            aws lambda invoke --function-name "TripETAReleaseVerifier:$VERIFIER_VERSION" \
+              --cli-binary-format raw-in-base64-out --payload "$payload" --cli-read-timeout 20 \
+              --cli-connect-timeout 5 "$result" | jq -e '.StatusCode==200 and (.FunctionError==null)' >/dev/null || return 1
+            jq -er '.status | select(type=="string")' "$result"
+          }
+          [[ "$(verify preflight)" == ready ]] || { echo "Verifier or current app metrics not ready. Nothing dispatched."; exit 1; }
+          deadline=$((SECONDS + 900))
           id=$(aws ssm send-command --document-name "$doc" --document-version 1 \
             --comment "$marker" --instance-ids "$TARGET" --timeout-seconds 60 --query Command.CommandId --output text)
           [[ "$id" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || exit 1
-          context="$marker-$(printf %s "$id" | sha256sum | cut -d' ' -f1)"
-          echo "Waiting for owner attestation: $context"
-          for _ in {1..60}; do
+          while (( SECONDS < deadline )); do
             sleep 15
-            state=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/statuses?per_page=100" |
-              jq -er --arg ctx "$context" '[.[] | select(.context==$ctx and .creator.id==205837121)][0].state // "pending"')
+            (( SECONDS < deadline )) || break
+            if ! state=$(verify "$id"); then continue; fi
+            (( SECONDS < deadline )) || break
             case "$state" in
-              success) exit 0 ;;
-              pending) continue ;;
-              *) echo "Deployment failed. Check host recovery before retry."; exit 1 ;;
+              observed) if [[ "$after" == 0 ]]; then echo "Pinned command succeeded. Waiting for fresh target and champion metrics."; after=$(date +%s); else exit 1; fi ;;
+              success) [[ "$after" != 0 ]] || exit 1; echo "SSM and fresh Grafana samples verified"; exit 0 ;;
+              pending|unavailable) continue ;;
+              *) echo "Verification failed. Reconcile before retry."; exit 1 ;;
             esac
           done
-          echo "Unknown command state. Reconcile before retry."
+          echo "Unconfirmed release. Check routing before retrying."
           exit 1

@@ -105,7 +105,6 @@ class ReleaseSafety(unittest.TestCase):
                 "id-token": "write",
                 "contents": "read",
                 "actions": "read",
-                "statuses": "read",
             },
         )
         self.assertEqual(
@@ -116,7 +115,7 @@ class ReleaseSafety(unittest.TestCase):
         self.assertEqual(launch.count("aws ssm send-command"), 1)
         self.assertNotIn("--parameters", launch)
         self.assertIn("--document-version 1", launch)
-        self.assertIn("success) exit 0", launch)
+        self.assertIn("SSM and fresh Grafana samples verified", launch)
         sha = "a" * 40
         digest = "sha256:" + "b" * 64
         result = document(sha, digest)
@@ -129,8 +128,6 @@ class ReleaseSafety(unittest.TestCase):
             document(sha, "latest")
 
     def test_dispatch_command_outcomes(self) -> None:
-        import hashlib
-        import json
         import shutil
         import tempfile
 
@@ -138,32 +135,47 @@ class ReleaseSafety(unittest.TestCase):
             "steps"
         ][-1]["run"]
         self.assertNotIn("get-command-invocation", script)
+        self.assertNotIn("gh api", script)
         cid = "01234567-0123-0123-0123-012345678901"
-        ctx = "tripeta-12-1-" + hashlib.sha256(cid.encode()).hexdigest()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for name in ("cut", "jq"):
+            for name in ("jq", "mktemp", "rm", "date"):
                 (root / name).symlink_to(shutil.which(name) or "/missing")
             for name, body in {
-                "aws": '[[ $2 == send-command && "$*" == *"--comment tripeta-12-1 "* ]] || exit 9\necho send >> calls\necho "$CID"',
-                "gh": '[[ $2 == repos/fixture/commits/*/statuses* ]] || exit 9\necho "$BODY"',
                 "sleep": "exit 0",
-                "sha256sum": '[[ $(/bin/cat) == "$CID" ]] || exit 1\necho "$HASH  -"',
+                "aws": r"""
+if [[ $2 == send-command ]]; then
+  [[ "$*" == *"--comment tripeta-12-1 "* ]] || exit 9
+  echo send >> calls
+  echo "$CID"
+elif [[ $2 == invoke ]]; then
+  [[ "$4" == TripETAReleaseVerifier:7 ]] || exit 8
+  payload=$8
+  if [[ "$payload" == *preflight* ]]; then state=$PRE
+  elif [[ "$payload" != *"$CID"* ]]; then exit 7
+  elif [[ "$payload" == *'"after":0'* ]]; then state=$FIRST
+  else state=$LAST
+  fi
+  jq -cn --arg status "$state" '{status:$status}' >"${!#}"
+  echo '{"StatusCode":200}'
+else exit 2; fi
+""",
             }.items():
                 tool = root / name
                 tool.write_text("#!/bin/bash\n" + body + "\n")
                 tool.chmod(0o700)
-            for state, creator, context, expected in [
-                ("success", 205837121, ctx, True),
-                ("failure", 205837121, ctx, False),
-                ("error", 205837121, ctx, False),
-                ("success", 1, ctx, False),
-                ("success", 205837121, ctx + "stale", False),
-                ("pending", 205837121, ctx, False),
+            for pre, first, last, ok in [
+                ("ready", "observed", "success", True),
+                ("unavailable", "observed", "success", False),
+                ("ready", "success", "success", False),
+                ("ready", "failed", "success", False),
+                ("ready", "observed", "failed", False),
+                ("ready", "observed", "unknown", False),
+                ("ready", "pending", "pending", False),
             ]:
                 (root / "calls").write_text("")
                 result = subprocess.run(
-                    ["/bin/bash", "-c", script],
+                    ["/bin/bash", "-c", script.replace("SECONDS + 900", "SECONDS + 1") if first == "pending" else script],
                     cwd=root,
                     env={
                         "PATH": tmp,
@@ -171,27 +183,138 @@ class ReleaseSafety(unittest.TestCase):
                         "APP_DIGEST": "sha256:" + "b" * 64,
                         "TARGET": "fixture",
                         "CID": cid,
-                        "HASH": ctx[-64:],
                         "GITHUB_RUN_ID": "12",
                         "GITHUB_RUN_ATTEMPT": "1",
-                        "GITHUB_REPOSITORY": "fixture",
-                        "BODY": json.dumps(
-                            [
-                                {
-                                    "state": state,
-                                    "creator": {"id": creator},
-                                    "context": context,
-                                }
-                            ]
-                        ),
+                        "VERIFIER_VERSION": "7",
+                        "PRE": pre,
+                        "FIRST": first,
+                        "LAST": last,
                     },
                     capture_output=True,
-                    timeout=12,
+                    timeout=8,
                     check=False,
                 )
-                self.assertEqual(result.returncode == 0, expected, result.stderr)
+                self.assertEqual(result.returncode == 0, ok, result.stderr)
                 self.assertNotIn(cid.encode(), result.stdout)
-                self.assertEqual((root / "calls").read_text(), "send\n")
+                self.assertEqual(
+                    (root / "calls").read_text(), "send\n" if pre == "ready" else ""
+                )
+
+    def test_verified_deployment(self) -> None:
+        from datetime import datetime, timezone
+        from unittest.mock import Mock, patch
+
+        import verify_release as v
+
+        doc = "TripETADeploy-" + "a" * 40 + "-" + "b" * 64
+        marker = "tripeta-12-1"
+        cid = "01234567-0123-0123-0123-012345678901"
+        event = {
+            "id": cid,
+            "document": doc,
+            "target": "host",
+            "marker": marker,
+            "after": 980,
+        }
+        row = {
+            "CommandId": cid,
+            "DocumentName": doc,
+            "DocumentVersion": "1",
+            "InstanceIds": ["host"],
+            "Comment": marker,
+            "TargetCount": 1,
+            "RequestedDateTime": datetime.fromtimestamp(920, timezone.utc),
+            "CompletedCount": 1,
+            "ErrorCount": 0,
+            "DeliveryTimedOutCount": 0,
+            "Status": "Success",
+        }
+        client = Mock()
+
+        def check(**changes: object) -> str:
+            client.list_commands.return_value = {"Commands": [{**row, **changes}]}
+            return v.check(event, client, 1000)
+
+        app = {
+            "metric": {"job": "app", "instance": "app-green:8000"},
+            "value": [1000, "995"],
+        }
+        serving = {
+            "metric": {"job": "serving", "instance": "serving-champion:8001"},
+            "value": [1000, "995"],
+        }
+        model = {
+            "metric": {**serving["metric"], "alias": "champion", "version": "1"},
+            "value": [1000, "995"],
+        }
+        with patch.dict(
+            "os.environ",
+            {
+                "RELEASE_DOCUMENT": doc,
+                "APP_INSTANCE": "host",
+                "ACTIVE_TARGET": "app-green:8000",
+                "CHAMPION_VERSION": "1",
+            },
+        ):
+            pre = {**event, "id": "preflight", "after": 0}
+            blue = {**app, "metric": {"job": "app", "instance": "app-blue:8000"}}
+            for rows, expected in [
+                ([[blue, serving], [model]], "ready"),
+                ([[app, serving], [model]], "failed"),
+                ([[blue, serving], []], "failed"),
+                ([[blue, app, serving], [model]], "failed"),
+                ([[blue, serving], [{**model, "value": [1000, "965"]}]], "failed"),
+            ]:
+                with patch.object(v, "query", side_effect=rows):
+                    self.assertEqual(v.check(pre, client, 1000), expected)
+            self.assertEqual(check(Status="InProgress"), "pending")
+            for key in (
+                "Comment",
+                "CommandId",
+                "DocumentName",
+                "InstanceIds",
+                "DocumentVersion",
+                "Status",
+                "ErrorCount",
+                "TargetCount",
+                "DeliveryTimedOutCount",
+                "CompletedCount",
+            ):
+                self.assertEqual(check(**{key: "wrong"}), "failed")
+            self.assertEqual(check(Status="TimedOut"), "failed")
+            self.assertEqual(check(Status="Cancelled"), "failed")
+            self.assertEqual(check(Status="Failed"), "failed")
+            self.assertEqual(
+                v.check(
+                    {**event, "after": 0},
+                    Mock(list_commands=Mock(return_value={"Commands": [row]})),
+                    1000,
+                ),
+                "observed",
+            )
+            for up, modelrows, outcome in [
+                ([app, serving], [model], "success"),
+                ([app, serving], [], "pending"),
+                ([app], [model], "pending"),
+                ([{**app, "value": [1000, "975"]}, serving], [model], "pending"),
+                ([app, serving], [{**model, "value": [1000, "900"]}], "pending"),
+                (
+                    [
+                        app,
+                        serving,
+                        {**app, "metric": {"job": "app", "instance": "app-blue:8000"}},
+                    ],
+                    [model],
+                    "pending",
+                ),
+                (
+                    [app, serving],
+                    [{**model, "metric": {**model["metric"], "version": "2"}}],
+                    "pending",
+                ),
+            ]:
+                with patch.object(v, "query", side_effect=[up, modelrows]):
+                    self.assertEqual(check(), outcome)
 
     def test_command_metadata(self) -> None:
         from release_status import verify
